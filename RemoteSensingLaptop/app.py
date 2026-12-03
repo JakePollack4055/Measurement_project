@@ -66,18 +66,22 @@ def segment_object(image, seed, tolerance=12):
     return mask
 
 
-def endpoints_from_mask(mask):
-    """Topmost and bottommost points of the object, x taken from the end rows."""
-    ys, xs = np.nonzero(mask)
-    top_y, bottom_y = int(ys.min()), int(ys.max())
-    band = 2  # average x over the last few rows so one noisy pixel can't win
+def align_vertical(top, bottom):
+    """Force top and bottom onto one shared x so the object axis is vertical."""
+    x = (top.x + bottom.x) / 2.0
+    return ImagePoint(x, top.y), ImagePoint(x, bottom.y)
 
-    top_xs = xs[ys <= top_y + band]
-    bottom_xs = xs[ys >= bottom_y - band]
-    return (
-        ImagePoint(float(top_xs.mean()), float(top_y)),
-        ImagePoint(float(bottom_xs.mean()), float(bottom_y)),
-    )
+
+def endpoints_from_mask(mask):
+    """Topmost and bottommost points of the object, sharing one x value.
+
+    y comes from the highest and lowest mask pixels. x is the median x of every
+    mask pixel, i.e. the object's vertical centre line, so a leak at one end
+    or a ragged tip can't pull the two endpoints apart.
+    """
+    ys, xs = np.nonzero(mask)
+    x = float(np.median(xs))
+    return ImagePoint(x, float(ys.min())), ImagePoint(x, float(ys.max()))
 
 
 def _point_to_segment_distance(px, py, x1, y1, x2, y2):
@@ -118,8 +122,10 @@ def nearest_vertical_line(image, seed, max_distance=30):
         return None
     _d, x1, y1, x2, y2 = best
     if y1 <= y2:
-        return ImagePoint(x1, y1), ImagePoint(x2, y2)
-    return ImagePoint(x2, y2), ImagePoint(x1, y1)
+        top, bottom = ImagePoint(x1, y1), ImagePoint(x2, y2)
+    else:
+        top, bottom = ImagePoint(x2, y2), ImagePoint(x1, y1)
+    return align_vertical(top, bottom)
 
 
 def detect_object_endpoints(image, seed, tolerance=12):
@@ -211,10 +217,11 @@ def pick_object_endpoints(image, message, window_name):
                 state["top"], state["bottom"], state["mask"] = state["manual_clicks"][0], None, None
                 state["note"] = "Manual: now click the BOTTOM point."
             else:
-                state["bottom"] = state["manual_clicks"][1]
+                state["top"], state["bottom"] = align_vertical(
+                    state["manual_clicks"][0], state["manual_clicks"][1])
                 state["manual"] = False
                 state["manual_clicks"] = []
-                state["note"] = "Manual points set. Enter=accept, or click the object to re-detect."
+                state["note"] = "Manual points set (x averaged). Enter=accept, or click the object to re-detect."
         else:
             state["seed"] = ImagePoint(float(x), float(y))
             detect()
@@ -264,7 +271,7 @@ def calculate_measurement(
         raise ValueError("The bottom-point displacement is too small to calculate distance.")
 
     ruler = baseline / disparity
-    height = ruler * (abs(image_2_bottom.y - image_2_top.y))
+    height = (ruler * (abs(image_2_bottom.y - image_2_top.y))*12)
 
     return height, disparity
 
@@ -331,7 +338,7 @@ def main():
 
     print("\nMeasurement result")
     print(f"Bottom-point disparity: {disparity:.2f} pixels")
-    print(f"Object height:          {height:.3f} ft")
+    print(f"Object height:          {height:.3f} in")
 
 
 if __name__ == "__main__":
